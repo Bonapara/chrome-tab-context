@@ -4,6 +4,8 @@ Tiny macOS utility for capturing the active Chrome tab as reusable context.
 
 With Chrome focused, press `Caps Lock + T`. It captures the active tab into this project and copies a short prompt to the clipboard. Paste that prompt into whichever AI chat or coding agent you want.
 
+The macOS app is the main tool. The Chrome extension is optional and only improves capture-time diagnostics.
+
 Captures are written to:
 
 ```text
@@ -24,39 +26,21 @@ metadata.json
 
 `.chrome-tab-context/` and `dist/` are ignored by Git for local development compatibility.
 
-## Optional Chrome Extension
-
-The repo includes a companion unpacked extension in:
-
-```text
-extension/
-```
-
-Load it from `chrome://extensions` with Developer mode enabled, then choose `Load unpacked` and select the `extension/` folder.
-
-The extension is intentionally low overhead:
-
-- no `debugger` permission
-- no background service worker
-- no polling
-- no console monkey-patching
-- no network interception
-
-It only installs a tiny content-script message listener on normal `http`, `https`, and `file` pages. When the native capture app runs, it asks that listener for a capture-time `performance` snapshot.
-
-Because of that constraint, `network.json` contains browser Performance API timing/resource entries, not full DevTools Network records. `console.json` is written, but historical console output is marked unavailable in this mode. Capturing full historical console output would require debugger attachment or patching `console.*`, which this extension avoids to keep Chrome performance unaffected.
-
 ## Install
+
+Install the macOS capture app:
 
 ```bash
 ./scripts/install.sh /Applications
 ```
 
-Installed pieces:
+Installed piece:
 
 ```text
 /Applications/Chrome Tab Context.app
 ```
+
+Then set up a keyboard shortcut with Karabiner, Raycast, Keyboard Maestro, BetterTouchTool, macOS Shortcuts, or any tool that can run a shell command. See [Shortcut Setup](#shortcut-setup).
 
 The cleanup agent is optional:
 
@@ -71,6 +55,35 @@ It installs:
 ```
 
 The app also cleans old captures when it runs.
+
+## Chrome Extension
+
+The Chrome extension is optional. The core capture works without it.
+
+Without the extension, the app still captures page text, selected text, HTML, metadata, and a best-effort Performance API network snapshot.
+
+With the extension, Chrome pages get a tiny content-script bridge that lets the app request diagnostics from the page at capture time. This makes `extension.json` explicit and improves the optional `network.json` path.
+
+To install it:
+
+1. Open `chrome://extensions`.
+2. Enable Developer mode.
+3. Click `Load unpacked`.
+4. Select this repo's `extension/` folder.
+
+Reload already-open tabs if you want the extension bridge available on them immediately.
+
+The extension is intentionally low overhead:
+
+- no `debugger` permission
+- no background service worker
+- no polling
+- no console monkey-patching
+- no network interception
+
+It only installs a tiny content-script message listener on normal `http`, `https`, and `file` pages. When the native capture app runs, it asks that listener for a capture-time `performance` snapshot.
+
+Because of that constraint, `network.json` contains browser Performance API timing/resource entries, not full DevTools Network records. `console.json` is written, but historical console output is marked unavailable in this mode. Capturing full historical console output would require debugger attachment or patching `console.*`, which this extension avoids to keep Chrome performance unaffected.
 
 ## Shortcut Setup
 
