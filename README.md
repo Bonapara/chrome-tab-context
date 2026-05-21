@@ -50,19 +50,68 @@ Because of that constraint, `network.json` contains browser Performance API timi
 
 ```bash
 ./scripts/install.sh /Applications
-./scripts/install-karabiner-rule.sh
-./scripts/install-cleanup-agent.sh
 ```
 
 Installed pieces:
 
 ```text
 /Applications/Chrome Tab Context.app
-~/.config/karabiner/karabiner.json rule: Chrome: CapsLock+T copies tab context
+```
+
+The cleanup agent is optional:
+
+```bash
+./scripts/install-cleanup-agent.sh
+```
+
+It installs:
+
+```text
 ~/Library/LaunchAgents/com.bonapara.chromeTabContext.cleanup.plist
 ```
 
-The cleanup agent is optional. The app also cleans old captures when it runs.
+The app also cleans old captures when it runs.
+
+## Shortcut Setup
+
+The app does not require Karabiner. Any shortcut tool can run:
+
+```bash
+/usr/bin/open -gj "/Applications/Chrome Tab Context.app"
+```
+
+For Karabiner-Elements, add a Complex Modification that runs that shell command. This example maps `control + option + command + T` in Chrome:
+
+```json
+{
+  "description": "Chrome: capture tab context",
+  "manipulators": [
+    {
+      "type": "basic",
+      "from": {
+        "key_code": "t",
+        "modifiers": {
+          "mandatory": ["control", "option", "command"],
+          "optional": ["any"]
+        }
+      },
+      "to": [
+        {
+          "shell_command": "/usr/bin/open -gj '/Applications/Chrome Tab Context.app'"
+        }
+      ],
+      "conditions": [
+        {
+          "type": "frontmost_application_if",
+          "bundle_identifiers": ["^com\\.google\\.Chrome$"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+The bundled `./scripts/install-karabiner-rule.sh` is optional and opinionated. It installs the author's Caps Lock layer shortcut (`Caps Lock + T`) and assumes the user's Karabiner config already defines a `caps_lock pressed` variable.
 
 ## Permissions
 
