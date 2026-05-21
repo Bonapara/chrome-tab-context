@@ -139,3 +139,17 @@ CHROME_TAB_CONTEXT_EXTENSION_WAIT_MS=150
 
 Set `CHROME_TAB_CONTEXT_MAX_HTML_CHARS` to a positive number if you want HTML truncated.
 The old `CODEX_CHROME_TAB_*` names still work as compatibility aliases.
+
+You can also set persistent local defaults in:
+
+```text
+~/Library/Application Support/Chrome Tab Context/config.json
+```
+
+Example:
+
+```json
+{
+  "CHROME_TAB_CONTEXT_DIR": "/path/to/captures"
+}
+```

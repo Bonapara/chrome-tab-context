@@ -3,6 +3,7 @@ ObjC.import("AppKit");
 
 const currentApp = Application.currentApplication();
 currentApp.includeStandardAdditions = true;
+let cachedLocalConfig = null;
 
 function unwrap(value) {
   if (!value || String(value) === "[id nil]") {
@@ -45,6 +46,11 @@ function envWithAlias(name, legacyName, fallbackValue) {
     }
   }
 
+  const configuredValue = localConfigValue(name, legacyName);
+  if (configuredValue !== null) {
+    return configuredValue;
+  }
+
   return fallbackValue;
 }
 
@@ -72,6 +78,58 @@ function envOverride(name) {
     }
   } catch (_error) {
     return null;
+  }
+  return null;
+}
+
+function appSupportDir() {
+  return joinPath([
+    homeDirectory(),
+    "Library",
+    "Application Support",
+    "Chrome Tab Context",
+  ]);
+}
+
+function localConfigPath() {
+  return joinPath([appSupportDir(), "config.json"]);
+}
+
+function localConfig() {
+  if (cachedLocalConfig !== null) {
+    return cachedLocalConfig;
+  }
+
+  cachedLocalConfig = {};
+  const path = localConfigPath();
+  const fm = $.NSFileManager.defaultManager;
+  if (!fm.fileExistsAtPath($(path))) {
+    return cachedLocalConfig;
+  }
+
+  try {
+    const raw = $.NSString.stringWithContentsOfFileEncodingError(
+      $(path),
+      $.NSUTF8StringEncoding,
+      undefined
+    );
+    const text = unwrap(raw);
+    if (text) {
+      cachedLocalConfig = JSON.parse(text);
+    }
+  } catch (_error) {
+    cachedLocalConfig = {};
+  }
+
+  return cachedLocalConfig;
+}
+
+function localConfigValue(name, legacyName) {
+  const config = localConfig();
+  for (const key of [name, legacyName]) {
+    if (key && Object.prototype.hasOwnProperty.call(config, key)) {
+      return String(config[key]);
+    }
   }
   return null;
 }
@@ -105,13 +163,7 @@ function homeDirectory() {
 }
 
 function defaultContextDir() {
-  return joinPath([
-    homeDirectory(),
-    "Library",
-    "Application Support",
-    "Chrome Tab Context",
-    "captures",
-  ]);
+  return joinPath([appSupportDir(), "captures"]);
 }
 
 function configuredContextDir() {
