@@ -1,0 +1,775 @@
+ObjC.import("Foundation");
+ObjC.import("AppKit");
+
+const currentApp = Application.currentApplication();
+currentApp.includeStandardAdditions = true;
+
+function unwrap(value) {
+  if (!value || String(value) === "[id nil]") {
+    return "";
+  }
+  const unwrapped = ObjC.unwrap(value);
+  if (unwrapped === undefined || unwrapped === null) {
+    return "";
+  }
+  return String(unwrapped);
+}
+
+function env(name, fallbackValue) {
+  return envWithAlias(name, "", fallbackValue);
+}
+
+function envWithAlias(name, legacyName, fallbackValue) {
+  const override = envOverride(name);
+  if (override !== null) {
+    return override;
+  }
+  if (legacyName) {
+    const legacyOverride = envOverride(legacyName);
+    if (legacyOverride !== null) {
+      return legacyOverride;
+    }
+  }
+
+  const value = $.NSProcessInfo.processInfo.environment.objectForKey(name);
+  const unwrapped = unwrap(value);
+  if (unwrapped !== "") {
+    return unwrapped;
+  }
+
+  if (legacyName) {
+    const legacyValue = $.NSProcessInfo.processInfo.environment.objectForKey(legacyName);
+    const legacyUnwrapped = unwrap(legacyValue);
+    if (legacyUnwrapped !== "") {
+      return legacyUnwrapped;
+    }
+  }
+
+  return fallbackValue;
+}
+
+function commandLineArguments() {
+  return ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).map(String);
+}
+
+function hasArgument(argument) {
+  return commandLineArguments().indexOf(argument) !== -1;
+}
+
+function envOverride(name) {
+  try {
+    if (
+      typeof __chromeTabContextEnv !== "undefined" &&
+      Object.prototype.hasOwnProperty.call(__chromeTabContextEnv, name)
+    ) {
+      return String(__chromeTabContextEnv[name]);
+    }
+    if (
+      typeof __codexChromeTabEnv !== "undefined" &&
+      Object.prototype.hasOwnProperty.call(__codexChromeTabEnv, name)
+    ) {
+      return String(__codexChromeTabEnv[name]);
+    }
+  } catch (_error) {
+    return null;
+  }
+  return null;
+}
+
+function nativeWrapperMode() {
+  try {
+    return (
+      (typeof __chromeTabContextNativeWrapper !== "undefined" &&
+        __chromeTabContextNativeWrapper === true) ||
+      typeof __codexChromeTabNativeWrapper !== "undefined" &&
+      __codexChromeTabNativeWrapper === true
+    );
+  } catch (_error) {
+    return false;
+  }
+}
+
+function suppressFinalNotification() {
+  return (
+    nativeWrapperMode() ||
+    envWithAlias(
+      "CHROME_TAB_CONTEXT_SUPPRESS_FINAL_NOTIFICATION",
+      "CODEX_CHROME_TAB_SUPPRESS_FINAL_NOTIFICATION",
+      "0"
+    ) === "1"
+  );
+}
+
+function homeDirectory() {
+  return unwrap($.NSHomeDirectory()) || currentApp.pathTo("home folder").toString();
+}
+
+function defaultContextDir() {
+  return joinPath([
+    homeDirectory(),
+    "Library",
+    "Application Support",
+    "Chrome Tab Context",
+    "captures",
+  ]);
+}
+
+function configuredContextDir() {
+  return envWithAlias(
+    "CHROME_TAB_CONTEXT_DIR",
+    "CODEX_CHROME_TAB_CONTEXT_DIR",
+    defaultContextDir()
+  );
+}
+
+function joinPath(parts) {
+  const cleaned = parts
+    .map((part) => String(part || "").replace(/^\/+|\/+$/g, ""))
+    .filter((part) => part.length > 0);
+  const first = String(parts[0] || "");
+  return (first.startsWith("/") ? "/" : "") + cleaned.join("/");
+}
+
+function parentDirectory(path) {
+  return path.replace(/\/[^/]*$/, "");
+}
+
+function createDirectory(path) {
+  $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(
+    $(path),
+    true,
+    undefined,
+    undefined
+  );
+}
+
+function writeUtf8File(path, contents) {
+  createDirectory(parentDirectory(path));
+  const ok = $(contents).writeToFileAtomicallyEncodingError(
+    $(path),
+    true,
+    $.NSUTF8StringEncoding,
+    undefined
+  );
+  if (!ok) {
+    throw new Error("Could not write " + path);
+  }
+}
+
+function basename(path) {
+  const cleaned = String(path || "").replace(/\/+$/g, "");
+  return cleaned.slice(cleaned.lastIndexOf("/") + 1);
+}
+
+function retentionDays() {
+  const parsed = Number(
+    envWithAlias(
+      "CHROME_TAB_CONTEXT_RETENTION_DAYS",
+      "CODEX_CHROME_TAB_RETENTION_DAYS",
+      "7"
+    )
+  );
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return 0;
+  }
+  return parsed;
+}
+
+function isCaptureEntryName(name) {
+  return /^\d{8}T\d{6}Z-[a-z0-9-]+(?:\.md)?$/.test(String(name || ""));
+}
+
+function cleanupOldCaptures(contextDir, keepPath) {
+  const days = retentionDays();
+  if (days <= 0) {
+    return { deleted: 0, retentionDays: days };
+  }
+
+  const fm = $.NSFileManager.defaultManager;
+  const entries = fm.contentsOfDirectoryAtPathError($(contextDir), undefined);
+  if (!entries || String(entries) === "[id nil]") {
+    return { deleted: 0, retentionDays: days };
+  }
+
+  const keepName = basename(keepPath);
+  const cutoff = Date.now() / 1000 - days * 24 * 60 * 60;
+  let deleted = 0;
+
+  for (const name of ObjC.deepUnwrap(entries)) {
+    if (name === keepName || name === "latest.md" || name === "latest-folder.txt") {
+      continue;
+    }
+    if (!isCaptureEntryName(name)) {
+      continue;
+    }
+
+    const path = joinPath([contextDir, name]);
+    const attributes = fm.attributesOfItemAtPathError($(path), undefined);
+    if (!attributes || String(attributes) === "[id nil]") {
+      continue;
+    }
+
+    const modified = attributes.objectForKey($.NSFileModificationDate);
+    if (!modified || String(modified) === "[id nil]") {
+      continue;
+    }
+
+    if (Number(modified.timeIntervalSince1970) < cutoff) {
+      if (fm.removeItemAtPathError($(path), undefined)) {
+        deleted += 1;
+      }
+    }
+  }
+
+  return { deleted, retentionDays: days };
+}
+
+function copyToClipboard(text) {
+  const pasteboard = $.NSPasteboard.generalPasteboard;
+  pasteboard.clearContents;
+  pasteboard.setStringForType($(text), $.NSPasteboardTypeString);
+}
+
+function notify(title, subtitle, message) {
+  try {
+    currentApp.displayNotification(message || "", {
+      withTitle: title,
+      subtitle: subtitle || "",
+    });
+  } catch (_error) {
+    // Notifications are best effort only.
+  }
+}
+
+function alertUser(message) {
+  currentApp.displayDialog(message, {
+    buttons: ["OK"],
+    defaultButton: "OK",
+    withIcon: "caution",
+  });
+}
+
+function truncate(text, maxChars) {
+  const value = String(text || "");
+  if (value.length <= maxChars) {
+    return value;
+  }
+  return value.slice(0, maxChars) + "\n\n[truncated]";
+}
+
+function sleepMilliseconds(milliseconds) {
+  const value = Math.max(0, Number(milliseconds) || 0) / 1000;
+  $.NSThread.sleepForTimeInterval(value);
+}
+
+function parseJsonObject(raw, fallbackValue) {
+  const text = String(raw || "").trim();
+  if (!text) {
+    return fallbackValue;
+  }
+
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    const fallback = Object.assign({}, fallbackValue || {});
+    fallback.parse_error = String(error);
+    fallback.raw = truncate(text, 4000);
+    return fallback;
+  }
+}
+
+function jsonFile(value) {
+  return JSON.stringify(value || {}, null, 2) + "\n";
+}
+
+function slugify(input) {
+  const slug = String(input || "chrome-tab")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return slug || "chrome-tab";
+}
+
+function yamlString(input) {
+  return JSON.stringify(String(input || ""));
+}
+
+function timestampForFile(date) {
+  return date
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}Z$/, "Z");
+}
+
+function unavailableDiagnostics(reason, error) {
+  const result = {
+    available: false,
+    captured_at: new Date().toISOString(),
+    reason: reason,
+  };
+  if (error) {
+    result.error = String(error);
+  }
+  return result;
+}
+
+function chromeJavascript(maxPageChars, maxHtmlChars, maxNetworkEntries) {
+  return `
+(() => {
+  const maxPageChars = ${Number(maxPageChars)};
+  const maxHtmlChars = ${Number(maxHtmlChars)};
+  const maxNetworkEntries = ${Number(maxNetworkEntries)};
+  const sensitiveQueryRe = /(^|[_-])(access[_-]?token|auth|code|credential|jwt|key|password|secret|session|signature|token)([_-]|$)/i;
+  const normalize = (value) => String(value || "")
+    .replace(/\\u00a0/g, " ")
+    .replace(/[ \\t]+\\n/g, "\\n")
+    .replace(/\\n{3,}/g, "\\n\\n")
+    .trim();
+  const truncate = (value, maxLength) => {
+    const text = String(value || "");
+    return text.length <= maxLength ? text : text.slice(0, maxLength) + "\\n[truncated]";
+  };
+  const numberOrNull = (value) => Number.isFinite(value) ? Number(value) : null;
+  const redactUrl = (rawUrl) => {
+    const value = String(rawUrl || "");
+    if (!value) {
+      return "";
+    }
+    try {
+      const url = new URL(value, window.location.href);
+      for (const key of Array.from(url.searchParams.keys())) {
+        if (sensitiveQueryRe.test(key)) {
+          url.searchParams.set(key, "[redacted]");
+        }
+      }
+      return truncate(url.toString(), 2000);
+    } catch (_error) {
+      return truncate(value, 2000);
+    }
+  };
+  const entryToJson = (entry) => ({
+    name: redactUrl(entry.name),
+    entry_type: entry.entryType || "",
+    initiator_type: entry.initiatorType || "",
+    start_time_ms: numberOrNull(entry.startTime),
+    duration_ms: numberOrNull(entry.duration),
+    fetch_start_ms: numberOrNull(entry.fetchStart),
+    domain_lookup_start_ms: numberOrNull(entry.domainLookupStart),
+    domain_lookup_end_ms: numberOrNull(entry.domainLookupEnd),
+    connect_start_ms: numberOrNull(entry.connectStart),
+    connect_end_ms: numberOrNull(entry.connectEnd),
+    request_start_ms: numberOrNull(entry.requestStart),
+    response_start_ms: numberOrNull(entry.responseStart),
+    response_end_ms: numberOrNull(entry.responseEnd),
+    transfer_size: numberOrNull(entry.transferSize),
+    encoded_body_size: numberOrNull(entry.encodedBodySize),
+    decoded_body_size: numberOrNull(entry.decodedBodySize),
+    next_hop_protocol: entry.nextHopProtocol || "",
+    render_blocking_status: entry.renderBlockingStatus || "",
+    response_status: numberOrNull(entry.responseStatus)
+  });
+  const collectNetworkSnapshot = () => {
+    try {
+      const navigation = performance.getEntriesByType("navigation").map(entryToJson);
+      const resources = performance.getEntriesByType("resource").slice(-maxNetworkEntries).map(entryToJson);
+      return {
+        available: true,
+        source: "performance_api",
+        captured_at: new Date().toISOString(),
+        time_origin: Number.isFinite(performance.timeOrigin) ? new Date(performance.timeOrigin).toISOString() : "",
+        navigation,
+        resources,
+        count: navigation.length + resources.length,
+        truncated_to_last: maxNetworkEntries
+      };
+    } catch (error) {
+      return {
+        available: false,
+        source: "performance_api",
+        captured_at: new Date().toISOString(),
+        reason: "performance_api_capture_failed",
+        error: String(error && error.message ? error.message : error)
+      };
+    }
+  };
+
+  const selectedText = normalize(window.getSelection ? window.getSelection().toString() : "");
+  const bodyText = normalize(
+    document.body && document.body.innerText
+      ? document.body.innerText
+      : (document.documentElement ? document.documentElement.innerText : "")
+  );
+  const canonical = document.querySelector('link[rel="canonical"]');
+  const description = document.querySelector('meta[name="description"], meta[property="og:description"]');
+  const doctype = document.doctype
+    ? '<!DOCTYPE ' + document.doctype.name + (document.doctype.publicId ? ' PUBLIC "' + document.doctype.publicId + '"' : '') + (document.doctype.systemId ? ' "' + document.doctype.systemId + '"' : '') + '>\\n'
+    : '';
+  const html = doctype + (document.documentElement ? document.documentElement.outerHTML : '');
+  const htmlWasTruncated = maxHtmlChars > 0 && html.length > maxHtmlChars;
+
+  return JSON.stringify({
+    documentTitle: document.title || "",
+    selectedText,
+    pageText: bodyText.slice(0, maxPageChars),
+    pageTextWasTruncated: bodyText.length > maxPageChars,
+    html: htmlWasTruncated ? html.slice(0, maxHtmlChars) + '\\n<!-- truncated during capture -->\\n' : html,
+    htmlWasTruncated,
+    canonicalUrl: canonical ? canonical.href : "",
+    description: description ? description.content : "",
+    lang: document.documentElement ? document.documentElement.lang : "",
+    textLength: bodyText.length,
+    htmlLength: html.length,
+    network: collectNetworkSnapshot()
+  });
+})()
+`;
+}
+
+function extensionDiagnosticsRequestJavascript(requestId) {
+  return `
+(() => {
+  window.postMessage({
+    type: "chromeTabContext.captureDiagnostics",
+    requestId: ${JSON.stringify(requestId)}
+  }, "*");
+  return JSON.stringify({ requested: true, request_id: ${JSON.stringify(requestId)} });
+})()
+`;
+}
+
+function extensionDiagnosticsReadJavascript() {
+  return `
+(() => {
+  const node = document.getElementById("__chrome_tab_context_extension_state");
+  return node ? String(node.textContent || "") : "";
+})()
+`;
+}
+
+function captureExtensionDiagnostics(chrome, activeTab) {
+  const waitMs = Number(
+    envWithAlias(
+      "CHROME_TAB_CONTEXT_EXTENSION_WAIT_MS",
+      "CODEX_CHROME_TAB_EXTENSION_WAIT_MS",
+      "150"
+    )
+  );
+  const requestId = "chrome-tab-context-" + Date.now() + "-" + Math.floor(Math.random() * 1000000);
+
+  try {
+    chrome.execute(activeTab, {
+      javascript: extensionDiagnosticsRequestJavascript(requestId),
+    });
+    sleepMilliseconds(waitMs);
+
+    const raw = chrome.execute(activeTab, {
+      javascript: extensionDiagnosticsReadJavascript(),
+    });
+    const text = String(raw || "").trim();
+    if (!text) {
+      return unavailableDiagnostics("extension_not_installed_or_not_ready");
+    }
+
+    const diagnostics = parseJsonObject(
+      text,
+      unavailableDiagnostics("extension_response_parse_failed")
+    );
+    if (diagnostics.request_id && diagnostics.request_id !== requestId) {
+      return {
+        available: false,
+        captured_at: new Date().toISOString(),
+        reason: "extension_response_was_stale",
+        last_snapshot: diagnostics,
+      };
+    }
+    return diagnostics;
+  } catch (error) {
+    return unavailableDiagnostics("extension_capture_failed", error);
+  }
+}
+
+function consoleSnapshotFromExtension(extensionDiagnostics) {
+  if (extensionDiagnostics && extensionDiagnostics.console) {
+    return extensionDiagnostics.console;
+  }
+
+  return {
+    available: false,
+    source: "none",
+    entries: [],
+    reason:
+      "Console history is not captured in low-overhead mode. Capturing historical console output requires debugger attachment or console monkey-patching, both of which can affect page performance.",
+  };
+}
+
+function networkSnapshotFromPageAndExtension(page, extensionDiagnostics) {
+  if (
+    extensionDiagnostics &&
+    extensionDiagnostics.network &&
+    extensionDiagnostics.network.available
+  ) {
+    return extensionDiagnostics.network;
+  }
+
+  if (page && page.network) {
+    return page.network;
+  }
+
+  return unavailableDiagnostics("network_snapshot_unavailable");
+}
+
+function networkEntryCount(network) {
+  if (!network || network.available === false) {
+    return 0;
+  }
+  if (Number.isFinite(network.count)) {
+    return Number(network.count);
+  }
+  return (
+    (Array.isArray(network.navigation) ? network.navigation.length : 0) +
+    (Array.isArray(network.resources) ? network.resources.length : 0) +
+    (Array.isArray(network.entries) ? network.entries.length : 0)
+  );
+}
+
+function consoleEntryCount(consoleSnapshot) {
+  if (!consoleSnapshot || consoleSnapshot.available === false) {
+    return 0;
+  }
+  return Array.isArray(consoleSnapshot.entries) ? consoleSnapshot.entries.length : 0;
+}
+
+function captureChromeTab() {
+  const chrome = Application("Google Chrome");
+
+  if (!chrome.running()) {
+    throw new Error("Google Chrome is not running.");
+  }
+
+  if (chrome.windows.length === 0) {
+    throw new Error("Google Chrome has no open windows.");
+  }
+
+  const activeTab = chrome.windows[0].activeTab();
+  const tabTitle = String(activeTab.title() || "");
+  const tabUrl = String(activeTab.url() || "");
+  const maxPageChars = Number(
+    envWithAlias("CHROME_TAB_CONTEXT_MAX_CHARS", "CODEX_CHROME_TAB_MAX_CHARS", "80000")
+  );
+  const maxHtmlChars = Number(
+    envWithAlias("CHROME_TAB_CONTEXT_MAX_HTML_CHARS", "CODEX_CHROME_TAB_MAX_HTML_CHARS", "0")
+  );
+  const maxNetworkEntries = Number(
+    envWithAlias(
+      "CHROME_TAB_CONTEXT_MAX_NETWORK_ENTRIES",
+      "CODEX_CHROME_TAB_MAX_NETWORK_ENTRIES",
+      "250"
+    )
+  );
+
+  let page = {
+    selectedText: "",
+    pageText: "",
+    pageTextWasTruncated: false,
+    html: "",
+    htmlWasTruncated: false,
+    canonicalUrl: "",
+    description: "",
+    lang: "",
+    textLength: 0,
+    htmlLength: 0,
+    network: unavailableDiagnostics("page_network_snapshot_not_captured"),
+  };
+  let captureWarning = "";
+
+  try {
+    const raw = chrome.execute(activeTab, {
+      javascript: chromeJavascript(maxPageChars, maxHtmlChars, maxNetworkEntries),
+    });
+    page = Object.assign(page, JSON.parse(String(raw || "{}")));
+  } catch (error) {
+    captureWarning =
+      "Could not read page text with Chrome JavaScript automation. In Chrome, enable View > Developer > Allow JavaScript from Apple Events, then try again. Original error: " +
+      String(error);
+  }
+
+  const extensionDiagnostics = captureExtensionDiagnostics(chrome, activeTab);
+  const network = networkSnapshotFromPageAndExtension(page, extensionDiagnostics);
+  const consoleSnapshot = consoleSnapshotFromExtension(extensionDiagnostics);
+
+  return {
+    title: tabTitle || page.documentTitle || "Untitled Chrome tab",
+    url: tabUrl,
+    capturedAt: new Date(),
+    captureWarning,
+    page,
+    network,
+    console: consoleSnapshot,
+    extensionDiagnostics,
+  };
+}
+
+function buildMarkdown(capture) {
+  const capturedAt = capture.capturedAt.toISOString();
+  const warningBlock = capture.captureWarning
+    ? "\n## Capture Warning\n\n" + capture.captureWarning + "\n"
+    : "";
+  const selectedBlock = capture.page.selectedText
+    ? "\n## Selected Text\n\n" + capture.page.selectedText + "\n"
+    : "";
+  const descriptionBlock = capture.page.description
+    ? "\n## Page Description\n\n" + capture.page.description + "\n"
+    : "";
+  const pageTextNote = capture.page.pageTextWasTruncated
+    ? "\n\n[page text was truncated during capture]"
+    : "";
+  const htmlNote = capture.page.html
+    ? `\n- Raw HTML: page.html${capture.page.htmlWasTruncated ? " (truncated during capture)" : ""}`
+    : "";
+  const consoleStatus = capture.console && capture.console.available
+    ? `${consoleEntryCount(capture.console)} entr${consoleEntryCount(capture.console) === 1 ? "y" : "ies"}`
+    : "not available in low-overhead mode";
+
+  return `---
+source: "chrome"
+captured_at: ${yamlString(capturedAt)}
+title: ${yamlString(capture.title)}
+url: ${yamlString(capture.url)}
+canonical_url: ${yamlString(capture.page.canonicalUrl)}
+language: ${yamlString(capture.page.lang)}
+page_text_length: ${Number(capture.page.textLength || 0)}
+html_length: ${Number(capture.page.htmlLength || 0)}
+network_entry_count: ${networkEntryCount(capture.network)}
+console_entry_count: ${consoleEntryCount(capture.console)}
+---
+
+# Chrome Tab Context
+
+- Title: ${capture.title}
+- URL: ${capture.url}
+- Captured: ${capturedAt}
+- Text snapshot: page.txt${htmlNote}
+- Network snapshot: network.json (${networkEntryCount(capture.network)} entries)
+- Console snapshot: console.json (${consoleStatus})
+${capture.page.canonicalUrl ? "- Canonical URL: " + capture.page.canonicalUrl + "\n" : ""}${warningBlock}${descriptionBlock}${selectedBlock}
+## Page Text
+
+${capture.page.pageText || "[No page text captured]"}${pageTextNote}
+`;
+}
+
+function buildMetadata(capture, folderPath) {
+  return JSON.stringify(
+    {
+      source: "chrome",
+      captured_at: capture.capturedAt.toISOString(),
+      title: capture.title,
+      url: capture.url,
+      canonical_url: capture.page.canonicalUrl,
+      language: capture.page.lang,
+      page_text_length: Number(capture.page.textLength || 0),
+      page_text_was_truncated: Boolean(capture.page.pageTextWasTruncated),
+      html_length: Number(capture.page.htmlLength || 0),
+      html_was_truncated: Boolean(capture.page.htmlWasTruncated),
+      network_entry_count: networkEntryCount(capture.network),
+      console_entry_count: consoleEntryCount(capture.console),
+      extension_available: Boolean(
+        capture.extensionDiagnostics && capture.extensionDiagnostics.available
+      ),
+      extension_reason:
+        capture.extensionDiagnostics && capture.extensionDiagnostics.reason
+          ? capture.extensionDiagnostics.reason
+          : "",
+      capture_warning: capture.captureWarning,
+      folder_path: folderPath,
+      retention_days: retentionDays(),
+      files: {
+        context_markdown: "context.md",
+        page_text: "page.txt",
+        raw_html: "page.html",
+        network: "network.json",
+        console: "console.json",
+        extension: "extension.json",
+        metadata: "metadata.json",
+      },
+    },
+    null,
+    2
+  ) + "\n";
+}
+
+function buildPrompt(capture, folderPath) {
+  const warning = capture.captureWarning
+    ? "\n\nCapture warning:\n" + capture.captureWarning
+    : "";
+
+  return `Use this Chrome tab capture as context.
+
+Title: ${capture.title}
+URL: ${capture.url}
+Context folder: ${folderPath}
+
+Read the files in that folder as needed:
+- context.md
+- page.txt
+- page.html
+- network.json
+- console.json
+- extension.json
+- metadata.json${warning}`;
+}
+
+function run() {
+  try {
+    const contextDir = configuredContextDir();
+    if (hasArgument("--cleanup-only")) {
+      const cleanup = cleanupOldCaptures(contextDir, "");
+      return `Deleted ${cleanup.deleted} old capture${cleanup.deleted === 1 ? "" : "s"}.`;
+    }
+
+    const capture = captureChromeTab();
+    const fileStamp = timestampForFile(capture.capturedAt);
+    const folderName = fileStamp + "-" + slugify(capture.title);
+    const folderPath = joinPath([contextDir, folderName]);
+    const filePath = joinPath([folderPath, "context.md"]);
+    const textPath = joinPath([folderPath, "page.txt"]);
+    const htmlPath = joinPath([folderPath, "page.html"]);
+    const networkPath = joinPath([folderPath, "network.json"]);
+    const consolePath = joinPath([folderPath, "console.json"]);
+    const extensionPath = joinPath([folderPath, "extension.json"]);
+    const metadataPath = joinPath([folderPath, "metadata.json"]);
+    const latestPath = joinPath([contextDir, "latest.md"]);
+    const latestFolderPath = joinPath([contextDir, "latest-folder.txt"]);
+    const markdown = buildMarkdown(capture);
+
+    writeUtf8File(filePath, markdown);
+    writeUtf8File(textPath, capture.page.pageText || "");
+    writeUtf8File(htmlPath, capture.page.html || "");
+    writeUtf8File(networkPath, jsonFile(capture.network));
+    writeUtf8File(consolePath, jsonFile(capture.console));
+    writeUtf8File(extensionPath, jsonFile(capture.extensionDiagnostics));
+    writeUtf8File(metadataPath, buildMetadata(capture, folderPath));
+    writeUtf8File(latestPath, markdown);
+    writeUtf8File(latestFolderPath, folderPath + "\n");
+    cleanupOldCaptures(contextDir, folderPath);
+
+    copyToClipboard(buildPrompt(capture, folderPath));
+
+    if (!suppressFinalNotification()) {
+      notify(
+        "Chrome tab context copied",
+        capture.title,
+        "The context prompt is on your clipboard."
+      );
+    }
+
+    return folderPath;
+  } catch (error) {
+    if (nativeWrapperMode()) {
+      throw error;
+    }
+    alertUser("Chrome Tab Context failed:\n\n" + String(error.message || error));
+    return "";
+  }
+}
